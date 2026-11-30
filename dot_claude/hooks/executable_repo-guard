@@ -1,14 +1,23 @@
 #!/usr/bin/env python3
-"""smor-guard: a Claude Code PreToolUse hook for every session on this machine (from smor/dotfiles).
+"""repo-guard: a Claude Code PreToolUse hook (from the dotfiles) that holds your own repositories' working rules.
 
-It stops what an agent must never do in smor's repositories, whatever the session's permission mode:
+It acts only when the session's project is one of YOUR repositories: its origin is on github.com/<owner>/ for an owner
+in the guard's owner list. Anywhere else (other people's projects, with their own rules: a rebase-only policy,
+force-pushes after a rebase) it allows everything, and the session follows that project's rules.
+
+The owner list, first found wins:
+  1. GUARD_OWNERS, space-separated (to add an organisation: GUARD_OWNERS="me my-org");
+  2. git config --global github.user (the dotfiles set it from the GitHub login asked by `chezmoi init`);
+  3. the login gh is signed in with (~/.config/gh/hosts.yml).
+With none, the guard does nothing.
+
+In your repositories it stops what an agent must never do, whatever the session's permission mode:
   - skip the git hooks (--no-verify, core.hooksPath), force-push, or push to main/master;
   - merge a PR, or change a ruleset or branch protection, through gh;
   - write to .githooks/ or .claude/settings*.json by shell;
   - write to, or run git commit/push/merge/rebase/reset in, another repository's checkout under ~/dev
-    (a 507 session never edits ~/dev/verb-nurbs-ts: the kernel changes by its own issue and PR).
-Exit 2 blocks the call and shows the reason to the model. The rules are in smor/.github AGENTS.md,
-"What holds these rules". Set SMOR_DEV to another folder than ~/dev if the repositories live elsewhere.
+    (a session in one project never edits a dependency's checkout: that changes by its own issue and PR).
+Exit 2 blocks the call and shows the reason to the model. GUARD_DEV names another folder than ~/dev.
 """
 import json
 import os
@@ -17,13 +26,13 @@ import shlex
 import subprocess
 import sys
 
-DEV = os.path.realpath(os.path.expanduser(os.environ.get("SMOR_DEV", "~/dev")))
+DEV = os.path.realpath(os.path.expanduser(os.environ.get("GUARD_DEV", "~/dev")))
 MAIN = {"main", "master"}
 GIT_WRITE = {"commit", "push", "merge", "rebase", "reset", "cherry-pick", "am", "revert", "stash", "checkout", "switch"}
 
 
 def block(why):
-    print(f"smor-guard: {why} (smor/.github AGENTS.md, 'What holds these rules'). "
+    print(f"repo-guard: {why} (this repository's AGENTS.md says why). "
           "If this is really needed, stop and ask the owner.", file=sys.stderr)
     sys.exit(2)
 
@@ -107,12 +116,46 @@ def check_bash(cmd, cwd, project):
             block(f"writing in {here}, another repository's checkout")
 
 
+def owners():
+    env = os.environ.get("GUARD_OWNERS", "").split()
+    if env:
+        return set(env)
+    try:
+        user = subprocess.run(["git", "config", "--global", "--get", "github.user"],
+                              capture_output=True, text=True, timeout=5).stdout.strip()
+    except Exception:
+        user = ""
+    if user:
+        return {user}
+    try:
+        hosts = open(os.path.expanduser("~/.config/gh/hosts.yml"), encoding="utf-8").read()
+        m = re.search(r"^github\.com:\s*$(?:\n[ \t].*)*?\n[ \t]+user:\s*(\S+)", hosts, re.M)
+        if m:
+            return {m.group(1)}
+    except OSError:
+        pass
+    return set()
+
+
+def own_repo(path):
+    """True when path is in a checkout whose origin belongs to one of the owners."""
+    try:
+        url = subprocess.run(["git", "-C", path, "remote", "get-url", "origin"],
+                             capture_output=True, text=True, timeout=5).stdout.strip()
+    except Exception:
+        return False
+    m = re.search(r"github\.com[:/]+([^/]+)/", url)
+    return bool(m) and m.group(1).lower() in {o.lower() for o in owners()}
+
+
 def main():
     data = json.load(sys.stdin)
     tool = data.get("tool_name", "")
     inp = data.get("tool_input", {}) or {}
     cwd = data.get("cwd") or os.getcwd()
     project = os.environ.get("CLAUDE_PROJECT_DIR") or cwd
+    if not own_repo(project):
+        sys.exit(0)
     if tool == "Bash":
         check_bash(inp.get("command", ""), cwd, project)
     elif tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):

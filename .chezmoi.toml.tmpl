@@ -2,6 +2,8 @@
        ~/.config/chezmoi/chezmoi.toml, which is never committed. */ -}}
 {{- $name := promptStringOnce . "name" "Git name" -}}
 {{- $email := promptStringOnce . "email" "Git email" -}}
+{{- $github := promptStringOnce . "github_user" "GitHub login (the Claude Code guard protects its repos; empty: off)" -}}
 [data]
   name = {{ $name | quote }}
   email = {{ $email | quote }}
+  github_user = {{ $github | quote }}
