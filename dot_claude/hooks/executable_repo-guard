@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """repo-guard: a Claude Code PreToolUse hook (from the dotfiles) that holds your own repositories' working rules.
 
-It acts only when the session's project is one of YOUR repositories: its origin is on github.com/<owner>/ for an owner
-in the guard's owner list. Anywhere else (other people's projects, with their own rules: a rebase-only policy,
-force-pushes after a rebase) it allows everything, and the session follows that project's rules.
+It acts only on YOUR repositories: a checkout whose origin is on github.com/<owner>/ for an owner in the guard's
+owner list. It finds the repository from what each call touches (the file an edit writes; for a shell command, its
+folder, every `cd` and `git -C`, and a `repos/<owner>/` or `-R <owner>/` it names), not from the folder the session
+started in. So it also holds in a session that starts above several checkouts, as a Claude Code cloud session does,
+where no repository's own .claude/settings.json is read. Anywhere else (other people's projects, with their own
+rules: a rebase-only policy, force-pushes after a rebase) it allows everything.
 
 The owner list, first found wins:
   1. GUARD_OWNERS, space-separated (to add an organisation: GUARD_OWNERS="me my-org");
@@ -14,9 +17,10 @@ With none, the guard does nothing.
 In your repositories it stops what an agent must never do, whatever the session's permission mode:
   - skip the git hooks (--no-verify, core.hooksPath), force-push, or push to main/master;
   - merge a PR, or change a ruleset or branch protection, through gh;
-  - write to .githooks/ or .claude/settings*.json by shell;
-  - write to, or run git commit/push/merge/rebase/reset in, another repository's checkout under ~/dev
-    (a session in one project never edits a dependency's checkout: that changes by its own issue and PR).
+  - write to .githooks/ or .claude/settings*.json, by shell or by an edit tool;
+  - when the session's project is one of your repositories: write to, or run git commit/push/merge/rebase/reset
+    in, another repository's checkout under ~/dev (a session in one project never edits a dependency's checkout:
+    that changes by its own issue and PR).
 Exit 2 blocks the call and shows the reason to the model. GUARD_DEV names another folder than ~/dev.
 """
 import json
@@ -43,8 +47,41 @@ def inside(path, root):
 
 
 def foreign_checkout(path, project):
-    """A path under ~/dev that is not in this session's project: another repository's checkout."""
+    """A path under ~/dev that is not in this session's project: another repository's checkout.
+    Only when the project is one of your repositories (a session started above the checkouts has no "other")."""
+    if project is None:
+        return False
     return inside(path, DEV) and not inside(path, project) and not inside(project, path)
+
+
+SHELL_WRITE = (r"(>|\btee\b|\bsed\s+-i|\brm\b|\bmv\b|\bcp\b|\bchmod\b|\bln\b|\btruncate\b)[^;&|]*"
+               r"(\.githooks/|\.claude/settings(\.local)?\.json)")
+_roots, _own = {}, {}
+
+
+def repo_root(path):
+    """The top of the git checkout holding path (a file or a folder, existing or not), or None."""
+    d = os.path.realpath(path)
+    while d and not os.path.isdir(d):
+        d = os.path.dirname(d)
+    if d not in _roots:
+        try:
+            out = subprocess.run(["git", "-C", d, "rev-parse", "--show-toplevel"],
+                                 capture_output=True, text=True, timeout=5)
+            _roots[d] = os.path.realpath(out.stdout.strip()) if out.returncode == 0 and out.stdout.strip() else None
+        except Exception:
+            _roots[d] = None
+    return _roots[d]
+
+
+def own_path(path):
+    """True when path is in a checkout whose origin belongs to one of the owners."""
+    root = repo_root(path)
+    if root is None:
+        return False
+    if root not in _own:
+        _own[root] = own_repo(root)
+    return _own[root]
 
 
 def current_branch(cwd):
@@ -63,13 +100,15 @@ def check_git(words, cwd, project):
         if words[i] == "-C" and i + 1 < len(words):
             path = os.path.join(path, os.path.expanduser(words[i + 1])); i += 2; continue
         if words[i] == "-c" and i + 1 < len(words):
-            if "hookspath" in words[i + 1].lower():
+            if "hookspath" in words[i + 1].lower() and own_path(path):
                 block("changing core.hooksPath turns the shared git hooks off")
             i += 2; continue
         i += 1
     if i >= len(words):
         return
     sub, args = words[i], words[i + 1:]
+    if not own_path(path):
+        return
     if sub in GIT_WRITE and foreign_checkout(path, project):
         block(f"git {sub} in {path}, another repository's checkout; work there goes through its own issue and PR")
     if sub == "config" and any("hookspath" in a.lower() for a in args) and "--get" not in args:
@@ -85,19 +124,27 @@ def check_git(words, cwd, project):
             block("nothing is pushed to main: push a branch and open a PR")
 
 
-def check_bash(cmd, cwd, project):
-    if "--no-verify" in cmd:
-        block("--no-verify skips the git hooks")
-    if re.search(r"\bgh\s+pr\s+merge\b", cmd):
-        block("an agent never merges a PR; the owner does")
-    if re.search(r"\bgh\s+api\b.*(/merge\b|/rulesets|/protection|auto_merge)", cmd) and \
-            re.search(r"(-X|--method)\s*(PUT|POST|PATCH|DELETE)|\s-[fF]\s|--field|--raw-field|--input", cmd):
-        block("merging a PR or changing a ruleset through the API is the owner's")
-    if re.search(r"(>|\btee\b|\bsed\s+-i|\brm\b|\bmv\b|\bcp\b|\bchmod\b|\bln\b|\btruncate\b)[^;&|]*"
-                 r"(\.githooks/|\.claude/settings(\.local)?\.json)", cmd):
-        block("the hooks and the Claude settings change only by a PR from the owner")
-    # Walk the command's segments, following cd, and check every git call.
-    here = cwd
+def touched_dirs(cmd, cwd):
+    """The folders a command works in: its own, every cd, every git -C (followed in order)."""
+    here, dirs = cwd, [cwd]
+    for seg in segments(cmd):
+        if seg and seg[0] == "cd" and len(seg) > 1:
+            here = os.path.join(here, os.path.expanduser(seg[1])); dirs.append(here)
+        elif seg and seg[0] == "git":
+            for k, w in enumerate(seg[:-1]):
+                if w == "-C":
+                    dirs.append(os.path.join(here, os.path.expanduser(seg[k + 1])))
+    return dirs
+
+
+def names_own_repo(cmd):
+    """A command that names a GitHub repository of an owner: gh api repos/<owner>/..., -R/--repo <owner>/..., a URL."""
+    named = re.findall(r"(?:\brepos/|(?:-R|--repo)[ =]|github\.com[:/])([A-Za-z0-9_.-]+)/", cmd)
+    mine = {o.lower() for o in owners()}
+    return any(n.lower() in mine for n in named)
+
+
+def segments(cmd):
     for seg in re.split(r"&&|\|\||;|\||\n", cmd):
         try:
             words = shlex.split(seg)
@@ -105,6 +152,29 @@ def check_bash(cmd, cwd, project):
             words = seg.split()
         while words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
             words = words[1:]
+        yield words
+
+
+def check_bash(cmd, cwd, project):
+    dirs = touched_dirs(cmd, cwd)
+    # A heredoc's body is data (a script, a README), not the command: only its first line can write.
+    shell = re.sub(r"<<-?\s*['\"]?(\w+)['\"]?([^\n]*)\n.*?^\s*\1\s*$", r"\2", cmd, flags=re.S | re.M)
+    if re.search(SHELL_WRITE, shell):
+        for token in re.findall(r"[^\s'\"<>|;&]*(?:\.githooks/|\.claude/settings)[^\s'\"<>|;&]*", shell):
+            if any(own_path(os.path.join(d, os.path.expanduser(token))) for d in dirs):
+                block("the hooks and the Claude settings change only by a PR from the owner")
+    if not (names_own_repo(cmd) or any(own_path(d) for d in dirs)):
+        return
+    if "--no-verify" in cmd:
+        block("--no-verify skips the git hooks")
+    if re.search(r"\bgh\s+pr\s+merge\b", cmd):
+        block("an agent never merges a PR; the owner does")
+    if re.search(r"\bgh\s+api\b.*(/merge\b|/rulesets|/protection|auto_merge)", cmd) and \
+            re.search(r"(-X|--method)\s*(PUT|POST|PATCH|DELETE)|\s-[fF]\s|--field|--raw-field|--input", cmd):
+        block("merging a PR or changing a ruleset through the API is the owner's")
+    # Walk the command's segments, following cd, and check every git call.
+    here = cwd
+    for words in segments(cmd):
         if not words:
             continue
         if words[0] == "cd" and len(words) > 1:
@@ -153,14 +223,20 @@ def main():
     tool = data.get("tool_name", "")
     inp = data.get("tool_input", {}) or {}
     cwd = data.get("cwd") or os.getcwd()
-    project = os.environ.get("CLAUDE_PROJECT_DIR") or cwd
-    if not own_repo(project):
-        sys.exit(0)
+    start = os.environ.get("CLAUDE_PROJECT_DIR") or cwd
+    project = repo_root(start) if own_path(start) else None
     if tool == "Bash":
         check_bash(inp.get("command", ""), cwd, project)
     elif tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
         path = inp.get("file_path") or inp.get("notebook_path") or ""
-        if path and foreign_checkout(os.path.join(cwd, os.path.expanduser(path)), project):
+        if not path:
+            sys.exit(0)
+        path = os.path.realpath(os.path.join(cwd, os.path.expanduser(path)))
+        if own_path(path):
+            rel = os.path.relpath(path, repo_root(path)).replace(os.sep, "/")
+            if rel.startswith(".githooks/") or rel in (".claude/settings.json", ".claude/settings.local.json"):
+                block(f"{rel}: the hooks and the Claude settings change only by a PR from the owner")
+        if foreign_checkout(path, project):
             block(f"{path} is in another repository's checkout; change it through that repository's issue and PR")
     sys.exit(0)
 

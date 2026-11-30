@@ -56,9 +56,15 @@ chezmoi manages two files under `~/.claude`, and nothing else there:
   else the one `gh` is signed in with. `GUARD_OWNERS="me my-org"` adds owners. With no login, it does nothing.
   Everywhere else it allows everything, so other projects keep their own rules.
 
-  In your repositories it blocks `--no-verify`, force-push, pushing to main, merging a PR and ruleset changes,
-  and it stops a session from writing to, or committing in, another checkout under `~/dev` (`GUARD_DEV` to
-  change it). It blocks in every permission mode, auto included.
+  In your repositories it blocks `--no-verify`, changing `core.hooksPath`, force-push, pushing to main, merging a
+  PR and ruleset changes, and writing to `.githooks/` or `.claude/settings*.json`. When the session starts inside
+  one of your repositories, it also stops it from writing to, or committing in, another checkout under `~/dev`
+  (`GUARD_DEV` to change it). It blocks in every permission mode, auto included.
+
+  It finds the repository from what each call touches (the file an edit writes; a command's folder, its `cd` and
+  `git -C`, a `repos/<owner>/` or `-R <owner>/` it names), not from where the session started. So it also holds
+  in a session started above several checkouts, like a Claude Code cloud session, where no repository's own
+  `.claude/settings.json` is read. `bash tests/repo-guard.sh` checks both cases on throwaway checkouts.
 
 On a machine set up before the guard existed, run `chezmoi init` once to be asked for the GitHub login, then
 `chezmoi apply`. Leave the answer empty to keep the guard off.
@@ -74,3 +80,12 @@ cd ~/dev/<your repo>
 echo '{"tool_name":"Bash","tool_input":{"command":"git push origin main"},"cwd":"'"$PWD"'"}' \
   | CLAUDE_PROJECT_DIR="$PWD" ~/.claude/hooks/repo-guard; echo "exit $?"    # the refusal, exit 2
 ```
+
+### In Claude Code cloud sessions
+
+A cloud session starts in the folder that holds the checkouts, so it reads no repository's `.claude/settings.json`,
+and no repository's session-start hook turns its git hooks on. The cloud environment's setup script (Settings,
+Cloud environment, Setup script) does both: it runs `git config core.hooksPath .githooks` in each checkout that has
+a `.githooks/` folder, downloads `repo-guard` from this repository's main branch to `~/.claude/hooks/`, and adds it
+as a PreToolUse hook to `~/.claude/settings.json` with `GUARD_OWNERS=<your login>` in front of the command (a cloud
+machine has no `github.user`).

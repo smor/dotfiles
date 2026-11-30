@@ -6,3 +6,6 @@ README.md
 {{ if ne .chezmoi.os "darwin" }}
 Library
 {{ end }}
+
+# Repo tests, not dotfiles
+tests
