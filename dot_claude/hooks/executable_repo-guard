@@ -47,11 +47,13 @@ def inside(path, root):
 
 
 def foreign_checkout(path, project):
-    """A path under ~/dev that is not in this session's project: another repository's checkout.
-    Only when the project is one of your repositories (a session started above the checkouts has no "other")."""
+    """A path in another git checkout under ~/dev than this session's project. A plain folder under ~/dev (patches,
+    notes) is not a checkout. Only when the project is one of your repositories (a session started above the
+    checkouts has no "other")."""
     if project is None:
         return False
-    return inside(path, DEV) and not inside(path, project) and not inside(project, path)
+    root = repo_root(path)
+    return root is not None and inside(root, DEV) and root != project
 
 
 SHELL_WRITE = (r"(>|\btee\b|\bsed\s+-i|\brm\b|\bmv\b|\bcp\b|\bchmod\b|\bln\b|\btruncate\b)[^;&|]*"

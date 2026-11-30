@@ -45,7 +45,11 @@ t allow "cloud: ls"                                       Bash "$U" "$U" '{"comm
 A="$DEV/app" # Mac: the session starts in app
 t block "mac: Edit the kernel's checkout from app"        Edit "$A" "$A" "{\"file_path\":\"$DEV/kernel/src/x.ts\"}"
 t block "mac: git -C ../kernel commit from app"           Bash "$A" "$A" '{"command":"git -C ../kernel commit -m x"}'
-t allow "mac: commit in app"                              Bash "$A" "$A" '{"command":"git commit -m x"}'
+mkdir -p "$DEV/patches"
+t allow "mac: Write a plain folder under ~/dev from app"   Write "$A" "$A" "{\"file_path\":\"$DEV/patches/x.patch\"}"
+t allow "mac: cp into a plain folder under ~/dev"          Bash "$A" "$A" '{"command":"cd ../patches && cp /tmp/x y"}'
+t block "mac: cp inside the kernel's checkout from app"    Bash "$A" "$A" '{"command":"cd ../kernel && cp /tmp/x y"}'
+t allow "mac: commit in app"                             Bash "$A" "$A" '{"command":"git commit -m x"}'
 t block "mac: Edit app/.githooks/pre-push"                Edit "$A" "$A" "{\"file_path\":\"$A/.githooks/pre-push\"}"
 C="$DEV/canvas" # Mac: a session in someone else's project
 t allow "mac: force-push in canvas"                       Bash "$C" "$C" '{"command":"git push --force origin claude/x"}'
