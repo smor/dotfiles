@@ -42,3 +42,25 @@ Machine-specific shell settings go in `~/.zshrc_local` (not in this repo).
 
 If the repo is already cloned somewhere, `./install.sh` from inside it installs
 chezmoi if needed and applies from that folder.
+
+## Claude Code rules (every session on this machine)
+
+chezmoi manages two files under `~/.claude`, and nothing else there:
+
+- `~/.claude/settings.json` is not replaced. `dot_claude/modify_settings.json` adds smor's deny rules
+  (no `--no-verify`, no force-push, no push to main, no merging a PR, no ruleset changes) and the guard
+  hook to whatever is already in it, and keeps the rest. Running `chezmoi apply` again changes nothing.
+- `~/.claude/hooks/smor-guard` (Python 3) checks every Bash call and file edit. Beyond the deny rules, it
+  stops a session from writing to, or committing in, another repository's checkout under `~/dev`: a 507
+  session can't edit or commit in `~/dev/verb-nurbs-ts`. It blocks in every permission mode, auto included.
+
+The rules themselves, and the git hooks and GitHub rulesets that go with them, live in
+[smor/.github](https://github.com/smor/.github) ("What holds these rules" in its AGENTS.md). This repository
+sets up the machine; smor/.github sets up the repositories. They don't overlap.
+
+Check it after `chezmoi apply`:
+
+```sh
+echo '{"tool_name":"Bash","tool_input":{"command":"git push origin main"},"cwd":"'"$HOME"'/dev/507"}' \
+  | ~/.claude/hooks/smor-guard; echo "exit $?"    # prints the refusal, exit 2
+```

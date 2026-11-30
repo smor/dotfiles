@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+# chezmoi modify script for ~/.claude/settings.json: it adds smor's machine-wide rules to whatever is there and
+# keeps everything else (model, plugins, other hooks, other permissions). Running it again changes nothing.
+#  - deny rules: an agent can't skip git hooks, force-push, push to main, merge a PR or touch rulesets;
+#  - a PreToolUse hook, ~/.claude/hooks/smor-guard, for what a pattern can't see (git -C, another checkout).
+# The same deny rules are in each repository's .claude/settings.json (smor/.github templates/claude-settings.json),
+# which also binds cloud sessions; these cover every repository on this machine, including new ones.
+import json
+import sys
+
+DENY = [
+    "Bash(*--no-verify*)",
+    "Bash(git commit -n *)",
+    "Bash(git push --force)",
+    "Bash(git push --force *)",
+    "Bash(git push * --force)",
+    "Bash(git push * --force *)",
+    "Bash(git push -f *)",
+    "Bash(git push * -f)",
+    "Bash(git push * -f *)",
+    "Bash(git push * main)",
+    "Bash(git push * *:main)",
+    "Bash(git push * *:refs/heads/main)",
+    "Bash(*core.hooksPath*)",
+    "Bash(gh pr merge*)",
+    "Bash(gh api *merge*)",
+    "Bash(gh api *rulesets*)",
+    "Bash(gh api *protection*)",
+]
+GUARD = '"$HOME/.claude/hooks/smor-guard"'
+
+text = sys.stdin.read()
+cfg = json.loads(text) if text.strip() else {}
+deny = cfg.setdefault("permissions", {}).setdefault("deny", [])
+deny.extend(r for r in DENY if r not in deny)
+pre = cfg.setdefault("hooks", {}).setdefault("PreToolUse", [])
+if not any(h.get("command") == GUARD for e in pre for h in e.get("hooks", [])):
+    pre.append({"matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit",
+                "hooks": [{"type": "command", "command": GUARD, "timeout": 10}]})
+sys.stdout.write(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n")
