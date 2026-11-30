@@ -1,0 +1,18 @@
+#!/usr/bin/env python3
+# chezmoi modify script for ~/.claude/settings.json: it adds one PreToolUse hook, ~/.claude/hooks/repo-guard, to
+# whatever is there and keeps everything else (model, plugins, other hooks, permissions). Running it again changes
+# nothing. No deny rule is added here: user-level rules would bind every project, other people's included (a
+# rebase-only project needs force-pushes). Deny rules belong in each repository's own .claude/settings.json, and the
+# guard acts only in the repositories of the GitHub login it finds (see repo-guard).
+import json
+import sys
+
+GUARD = '"$HOME/.claude/hooks/repo-guard"'
+
+text = sys.stdin.read()
+cfg = json.loads(text) if text.strip() else {}
+pre = cfg.setdefault("hooks", {}).setdefault("PreToolUse", [])
+if not any(h.get("command") == GUARD for e in pre for h in e.get("hooks", [])):
+    pre.append({"matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit",
+                "hooks": [{"type": "command", "command": GUARD, "timeout": 10}]})
+sys.stdout.write(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n")

@@ -2,6 +2,12 @@
 [user]
   name = {{ .name }}
   email = {{ .email }}
+{{- if and (hasKey . "github_user") .github_user }}
+
+# Your GitHub login: ~/.claude/hooks/repo-guard holds the rules in this login's repositories only.
+[github]
+  user = {{ .github_user }}
+{{- end }}
 
 # [url "ssh://git@github.com/"]
 #  insteadOf = https://github.com/
