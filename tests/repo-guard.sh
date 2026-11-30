@@ -49,6 +49,8 @@ mkdir -p "$DEV/patches"
 t allow "mac: Write a plain folder under ~/dev from app"   Write "$A" "$A" "{\"file_path\":\"$DEV/patches/x.patch\"}"
 t allow "mac: cp into a plain folder under ~/dev"          Bash "$A" "$A" '{"command":"cd ../patches && cp /tmp/x y"}'
 t block "mac: cp inside the kernel's checkout from app"    Bash "$A" "$A" '{"command":"cd ../kernel && cp /tmp/x y"}'
+git -C "$A" commit -q --allow-empty -m x && git -C "$A" worktree add -q "$A/.claude/lanes/1" -b lane1
+t allow "mac: Edit a lane (a worktree inside app) from app" Edit "$A" "$A" "{\"file_path\":\"$A/.claude/lanes/1/src/x.ts\"}"
 t allow "mac: commit in app"                             Bash "$A" "$A" '{"command":"git commit -m x"}'
 t block "mac: Edit app/.githooks/pre-push"                Edit "$A" "$A" "{\"file_path\":\"$A/.githooks/pre-push\"}"
 C="$DEV/canvas" # Mac: a session in someone else's project
